@@ -99,7 +99,9 @@ BEGIN
         txtDato4 varchar(200) NOT NULL DEFAULT ('')
     );
 
-    CREATE TABLE #personal (
+    -- Con otro nombre que el #personal de usp_PeriodoEmpleado_CompletarOrganizacion, que
+    -- se llama al final: si aquel se compilaba aqui tomaba esta tabla y fallaba.
+    CREATE TABLE #personalCarga (
         ideEmpleado  bigint       NOT NULL PRIMARY KEY,
         nomEmpleado  varchar(200) COLLATE DATABASE_DEFAULT NOT NULL,
         nomComparable varchar(200) COLLATE Latin1_General_CI_AI NULL,
@@ -109,7 +111,7 @@ BEGIN
         Cargo        varchar(200) COLLATE DATABASE_DEFAULT NULL
     );
 
-    INSERT INTO #personal (ideEmpleado, nomEmpleado, fecCese, Area, Departamento, Cargo)
+    INSERT INTO #personalCarga (ideEmpleado, nomEmpleado, fecCese, Area, Departamento, Cargo)
     EXEC sp_executesql N'
         SELECT em.Empleado, CAST(TRIM(pm.NombreCompleto) AS varchar(200)), CAST(em.FechaCese AS date),
                TRIM(hrdiv.DescripcionLarga), TRIM(hrdep.Descripcion), TRIM(hre.Descripcion)
@@ -118,9 +120,12 @@ BEGIN
         LEFT JOIN BD_SPRING.dbo.HR_PuestoEmpresa AS hre ON hre.CodigoPuesto = em.CodigoCargo
         LEFT JOIN BD_SPRING.dbo.HR_Departamento AS hrdep ON hrdep.Departamento = em.DepartamentoOperacional
         LEFT JOIN BD_SPRING.dbo.HR_Division AS hrdiv ON hrdiv.Division = em.Division
-        WHERE pm.NombreCompleto IS NOT NULL;';
+        WHERE pm.NombreCompleto IS NOT NULL
+          -- EstadoEmpleado 3: fichas sin ingreso ni cese que repiten el nombre de un
+          -- trabajador (RAMOS QUISPE, TORREJON VERGARA) y lo dejaban como repetido.
+          AND em.EstadoEmpleado <> 3;';
 
-    UPDATE #personal SET nomComparable = registro.ufn_NombreComparable(nomEmpleado);
+    UPDATE #personalCarga SET nomComparable = registro.ufn_NombreComparable(nomEmpleado);
 
     CREATE TABLE #proyectos (
         codProyecto varchar(30) COLLATE DATABASE_DEFAULT NOT NULL PRIMARY KEY,
@@ -179,7 +184,7 @@ BEGIN
            MAX(p.fecCese) AS fecCese
     INTO #nombres
     FROM (SELECT DISTINCT nomComparable, numAnio, numMes FROM #filas) n
-    LEFT JOIN #personal p ON p.nomComparable = n.nomComparable
+    LEFT JOIN #personalCarga p ON p.nomComparable = n.nomComparable
     OUTER APPLY (SELECT CASE WHEN p.fecCese IS NULL
                                OR n.numAnio * 100 + n.numMes <= YEAR(p.fecCese) * 100 + MONTH(p.fecCese)
                              THEN p.ideEmpleado END AS vigente) v
@@ -191,7 +196,7 @@ BEGIN
     FROM #filas f
     JOIN #nombres n ON n.nomComparable = f.nomComparable AND n.numAnio = f.numAnio AND n.numMes = f.numMes
                    AND n.numVigentes = 1
-    JOIN #personal p ON p.ideEmpleado = n.ideEmpleado;
+    JOIN #personalCarga p ON p.ideEmpleado = n.ideEmpleado;
 
     INSERT INTO #errores (numFila, codError, txtDato1, txtDato2)
     SELECT f.numFila,
@@ -234,7 +239,7 @@ BEGIN
                          THEN 'GIP' END) AS codDepartamento
     INTO #departamentos
     FROM (SELECT DISTINCT ideEmpleado, fecLabor, numAnio, numMes FROM #filas WHERE ideEmpleado IS NOT NULL) d
-    JOIN #personal p ON p.ideEmpleado = d.ideEmpleado
+    JOIN #personalCarga p ON p.ideEmpleado = d.ideEmpleado
     LEFT JOIN proceso.TMD_ASIGNACION_AREA a
            ON a.numAnio = d.numAnio AND a.numMes = d.numMes AND a.idePersona = d.ideEmpleado AND a.flgEstado = 1
           AND (a.fecInicio IS NULL OR d.fecLabor BETWEEN a.fecInicio AND a.fecFin)
@@ -391,7 +396,7 @@ BEGIN
               (idePeriodo, numAnio, numMes, ideEmpleado, nomEmpleado, flgEstado, txtUsuarioCreacion)
         SELECT p.idePeriodo, m.numAnio, m.numMes, m.ideEmpleado, e.nomEmpleado, 1, @txtUsuario
         FROM #meses m
-        JOIN #personal e ON e.ideEmpleado = m.ideEmpleado
+        JOIN #personalCarga e ON e.ideEmpleado = m.ideEmpleado
         JOIN registro.TMC_PERIODO p ON p.numAnio = m.numAnio AND p.numMes = m.numMes AND p.flgEstado = 1
         WHERE NOT EXISTS (SELECT 1 FROM registro.TMD_PERIODO_EMPLEADO pe WITH (UPDLOCK, HOLDLOCK)
                           WHERE pe.numAnio = m.numAnio AND pe.numMes = m.numMes
